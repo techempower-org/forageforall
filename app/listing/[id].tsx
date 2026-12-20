@@ -37,8 +37,11 @@ export default function ListingDetail() {
 
   const confirmedText = useMemo(() => {
     const last = listing?.lastConfirmedAt;
-    if (!last) return "Not yet confirmed";
-    const days = Math.floor((Date.now() - last) / 86_400_000);
+    // lastConfirmedAt is writable by any reporter (#21): render only a real past-or-present date.
+    // A date attr may come back as epoch ms or an ISO string; garbage reads as unconfirmed, a future date as today.
+    const ms = last ? new Date(last).getTime() : NaN;
+    if (!Number.isFinite(ms)) return "Not yet confirmed";
+    const days = Math.max(0, Math.floor((Date.now() - ms) / 86_400_000));
     if (days === 0) return "Confirmed today";
     if (days === 1) return "Confirmed yesterday";
     return `Confirmed ${days}d ago`;

@@ -21,7 +21,7 @@
  *  - Do NOT add `allow.link` rules: they REPLACE the update check for link operations, which re-opened
  *    a full ownership takeover in testing.
  *  - `newData.ref(...)` and `request.time.unixMillis()` are not supported, so `lastConfirmedAt`
- *    cannot be bounded against the clock.
+ *    cannot be bounded against the clock (only to a fixed sanity range, see confirmedAtOk).
  *  - `size()` on a JSON-typed attr (e.g. badges) makes the server error (HTTP 500): use `== []`.
  *  - Omitting an action allows it, so every namespace lists all four.
  *
@@ -62,11 +62,20 @@ const ownerOf = (link: string) => `auth.id != null && auth.id in data.ref('${lin
 // Fields any signed-in user may change on any listing (report aggregates, see submitReport).
 const REPORT_AGGREGATES = "['currentRipeness','reportCount','stillThereScore','lastConfirmedAt']";
 const prevCount = "(data.reportCount == null ? 0 : data.reportCount)";
+// Numbers only (#21): `double()` alone also accepts a numeric string. Instant's CEL has no int/double cross
+// comparison (`0.5 >= 0` errors: measured 2026-12-19), so range checks go through double() after this.
+const isNumber = (v: string) => `type(${v}) in [int, double]`;
+// lastConfirmedAt is epoch ms (submitReport/createListing write Date.now()). Rules can't read the clock, so this is
+// a sanity range only, 2020-01-01 .. 2100-01-01; the detail screen clamps a future value to "today" (#21).
+const confirmedAtOk = (v: string) =>
+  `(${isNumber(v)} && double(${v}) >= 1577836800000.0 && double(${v}) <= 4102444800000.0)`;
+const stillThereOk = (v: string) => `(${isNumber(v)} && double(${v}) >= 0.0 && double(${v}) <= 1.0)`;
 // Bounds on the aggregates, for whoever writes them (a reporter, or the owner editing their pin).
 const aggregateBounds = [
   "(!('currentRipeness' in request.modifiedFields) || (newData.currentRipeness >= 0 && newData.currentRipeness <= 4))",
-  "(!('stillThereScore' in request.modifiedFields) || (double(newData.stillThereScore) >= 0.0 && double(newData.stillThereScore) <= 1.0))",
+  `(!('stillThereScore' in request.modifiedFields) || ${stillThereOk("newData.stillThereScore")})`,
   `(!('reportCount' in request.modifiedFields) || (newData.reportCount >= ${prevCount} && newData.reportCount <= ${prevCount} + 2))`,
+  `(!('lastConfirmedAt' in request.modifiedFields) || ${confirmedAtOk("newData.lastConfirmedAt")})`,
 ].join(" && ");
 const aggregatesOnly = [
   "auth.id != null",
@@ -82,6 +91,25 @@ const PROFILE_STATS = "['badges','pinsCount','confirmsCount']";
 // 2026-10-22, F3–F6); old APKs keep the unguarded lookup, so the server must refuse it too.
 const KINDS = "['apple','pear','citrus','berry','stone','nut','fig','grape','herb','veg','flower','mushroom']";
 const kindOk = (d: string) => `(${d}.kind == null || ${d}.kind in ${KINDS})`;
+// Client-written listing text (#21): strings of bounded size, a status allow-list, exact geohash lengths
+// (src/lib/geo.ts toGeohash5/7). Titles are species names (longest 25 chars); NOTES_MAX matches LISTING_NOTES_MAX
+// in src/db/actions.ts (the add screen's maxLength). Null stays allowed, as for kind. Checked on create and on
+// any owner edit of the field. Admin-token imports bypass rules.
+const TITLE_MAX = 120;
+const NOTES_MAX = 2000;
+const STATUSES = "['active']";
+const str = (v: string, op: string) => `(${v} == null || (type(${v}) == string && size(${v}) ${op}))`;
+const LISTING_TEXT: [field: string, check: (v: string) => string][] = [
+  ["title", (v) => str(v, `<= ${TITLE_MAX}`)],
+  ["notes", (v) => str(v, `<= ${NOTES_MAX}`)],
+  ["status", (v) => `(${v} == null || ${v} in ${STATUSES})`],
+  ["geohash5", (v) => str(v, "== 5")],
+  ["geohash7", (v) => str(v, "== 7")],
+];
+const textOnCreate = LISTING_TEXT.map(([f, ok]) => ok(`data.${f}`)).join(" && ");
+const textOnEdit = LISTING_TEXT.map(([f, ok]) => `(!('${f}' in request.modifiedFields) || ${ok(`newData.${f}`)})`).join(
+  " && ",
+);
 // Provenance (source/sourceId/sourceSyncedAt) is written only by the admin-token imports. Clients may
 // create community pins and never change provenance, so nobody can dress a pin up as iNaturalist,
 // GBIF or city data (F8, F9). Aggregates start where createListing puts them (one report).
@@ -95,7 +123,9 @@ const listingCreate = [
   kindOk("data"),
   "(data.reportCount == null || (data.reportCount >= 0 && data.reportCount <= 1))",
   "(data.currentRipeness == null || (data.currentRipeness >= 0 && data.currentRipeness <= 4))",
-  "(data.stillThereScore == null || (double(data.stillThereScore) >= 0.0 && double(data.stillThereScore) <= 1.0))",
+  `(data.stillThereScore == null || ${stillThereOk("data.stillThereScore")})`,
+  `(data.lastConfirmedAt == null || ${confirmedAtOk("data.lastConfirmedAt")})`,
+  textOnCreate,
 ].join(" && ");
 // Owners edit and delete only community pins. An imported row (any other source) can carry a
 // createdBy link only through a create racing the seed at a derived id; the seed skips ids that already
@@ -103,7 +133,7 @@ const listingCreate = [
 // from changing or deleting the import (F7). Report aggregates stay open to every signed-in user on
 // every row, imports included (that's submitReport), within aggregateBounds.
 const communityRow = "(data.source == null || data.source == 'community')";
-const listingOwnerEdit = `${ownerEdit("createdBy", "source", "sourceId", "sourceSyncedAt")} && ${communityRow} && (!('kind' in request.modifiedFields) || ${kindOk("newData")}) && ${aggregateBounds}`;
+const listingOwnerEdit = `${ownerEdit("createdBy", "source", "sourceId", "sourceSyncedAt")} && ${communityRow} && (!('kind' in request.modifiedFields) || ${kindOk("newData")}) && ${textOnEdit} && ${aggregateBounds}`;
 
 const rules = {
   $default: {
