@@ -8,6 +8,9 @@ import { db } from "../db/client";
 import { toGeohash5, toGeohash7, fuzzCoord } from "../lib/geo";
 import { Ripeness } from "../lib/ripeness";
 
+// Server-enforced cap on listing notes (NOTES_MAX in instant.perms.ts, #21); the add screen's input stops here.
+export const LISTING_NOTES_MAX = 2000;
+
 export type NewListingInput = {
   lat: number;
   lng: number;

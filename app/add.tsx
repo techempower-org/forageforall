@@ -17,7 +17,7 @@ import { PinMap } from "../src/components/PinMap";
 import { useCurrentLocation } from "../src/hooks/useCurrentLocation";
 import { useAuthedProfile } from "../src/hooks/useAuthedProfile";
 import { db } from "../src/db/client";
-import { createListing } from "../src/db/actions";
+import { createListing, LISTING_NOTES_MAX } from "../src/db/actions";
 import { colors, palette, radius, spacing, shadow } from "../src/theme/tokens";
 import { RIPENESS_LABELS, Ripeness } from "../src/lib/ripeness";
 import { glyphFor } from "../src/lib/kinds";
@@ -221,6 +221,7 @@ export default function AddFlow() {
             placeholder="How to find it, what to watch for…"
             placeholderTextColor={palette.inkMuted}
             multiline
+            maxLength={LISTING_NOTES_MAX}
             style={styles.notes}
           />
         </ScrollView>
